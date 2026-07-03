@@ -1,6 +1,5 @@
 import os
 import io
-from datetime import datetime, timezone
 
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
@@ -23,6 +22,12 @@ creds = Credentials(
 drive = build('drive', 'v3', credentials=creds)
 sheets = build('sheets', 'v4', credentials=creds)
 youtube = build('youtube', 'v3', credentials=creds)
+
+
+def mask_in_logs(value):
+    """GitHub Actionsのログ処理に対して、この値を以後すべて***に置き換えるよう指示する。
+    ライブラリ側の例外メッセージに紛れ込んだ場合の保険としても働く。"""
+    print(f"::add-mask::{value}")
 
 
 def get_sheet_rows():
@@ -71,22 +76,29 @@ def update_row_by_file_id(file_id, status=None, video_id=None, note=None):
             body={'values': [[current['status'], current['video_id'], current['note']]]}
         ).execute()
         return
-    raise RuntimeError(f'drive_file_id {file_id} がシートに見つかりません')
+    raise RuntimeError('対象の行がシートに見つかりません')
 
 
 def register_new_files():
-    header, rows = get_sheet_rows()
-    known_ids = {dict(zip(header, r)).get('drive_file_id') for r in rows} if header else set()
+    try:
+        header, rows = get_sheet_rows()
+        known_ids = {dict(zip(header, r)).get('drive_file_id') for r in rows} if header else set()
 
-    results = drive.files().list(
-        q=f"'{DRIVE_SOURCE_FOLDER_ID}' in parents and trashed=false",
-        fields="files(id, name)"
-    ).execute()
+        results = drive.files().list(
+            q=f"'{DRIVE_SOURCE_FOLDER_ID}' in parents and trashed=false",
+            fields="files(id, name)"
+        ).execute()
 
-    for f in results.get('files', []):
-        if f['id'] not in known_ids:
-            append_row(f['name'], f['id'])
-            print(f"新規登録: {f['name']} ({f['id']})")
+        new_count = 0
+        for f in results.get('files', []):
+            if f['id'] not in known_ids:
+                append_row(f['name'], f['id'])
+                new_count += 1
+        if new_count:
+            print(f"新規ファイルを{new_count}件登録しました")
+    except Exception as e:
+        # ファイル名などが例外メッセージに紛れ込む可能性があるため種類のみ出力
+        print(f"register_new_filesでエラー: {type(e).__name__}")
 
 
 def download_from_drive(file_id, filename):
@@ -113,7 +125,9 @@ def upload_to_youtube(local_path, title):
     response = None
     while response is None:
         _, response = request.next_chunk()
-    return response['id']
+    video_id = response['id']
+    mask_in_logs(video_id)  # 以後、この動画IDが何らかの形でログに出ても***に置換される
+    return video_id
 
 
 def add_to_playlist(video_id):
@@ -143,11 +157,11 @@ def process_pending():
             update_row_by_file_id(file_id, status='processing')
 
             local_path = download_from_drive(file_id, filename)
-            video_id = upload_to_youtube(local_path, filename)
+            video_id = upload_to_youtube(local_path, filename)  # ここで即座にmask登録される
             add_to_playlist(video_id)
 
             update_row_by_file_id(file_id, status='done', video_id=video_id)
-            print(f"完了: {filename} -> {video_id}")
+            print("1件アップロードが完了しました")  # 動画ID・ファイル名は出力しない
 
         except HttpError as e:
             if e.resp.status == 404:
@@ -155,11 +169,12 @@ def process_pending():
                     file_id, status='error',
                     note='Driveにファイルが見つかりません'
                 )
-                print(f"エラー(恒久): {filename} が見つかりません")
+                print("恒久エラー: 対象ファイルが見つかりません")
             else:
-                print(f"エラー(次回リトライ): {filename} - {e}")
+                # e自体は出力しない(URLやリクエスト内容にfilenameやvideo_idが含まれる場合があるため)
+                print(f"エラー(次回リトライ): {type(e).__name__} (status={e.resp.status})")
         except Exception as e:
-            print(f"エラー(次回リトライ): {filename} - {e}")
+            print(f"エラー(次回リトライ): {type(e).__name__}")
         finally:
             if local_path and os.path.exists(local_path):
                 os.remove(local_path)
