@@ -2,7 +2,7 @@ name: Auto Upload to YouTube
 
 on:
   schedule:
-    - cron: '*/20 * * * *' 
+    - cron: '42 0 * * *' # // the answer to life, the universe and everything
   workflow_dispatch:
 
 concurrency:
@@ -29,4 +29,3 @@ jobs:
           DRIVE_SOURCE_FOLDER_ID: ${{ secrets.DRIVE_SOURCE_FOLDER_ID }}
           SHEET_ID: ${{ secrets.SHEET_ID }}
           YOUTUBE_PLAYLIST_ID: ${{ secrets.YOUTUBE_PLAYLIST_ID }}
-# 定期実行されないんでcommmit用にコメント追加
